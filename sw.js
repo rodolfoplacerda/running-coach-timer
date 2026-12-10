@@ -2,7 +2,7 @@
 // Estratégia: cada versão é instalada de uma vez (todos os ficheiros descarregados de novo, sem
 // cache HTTP) e servida a partir da cache. Assim nunca se misturam ficheiros de versões diferentes.
 // Aumentar a versão sempre que os ficheiros mudarem.
-const CACHE = 'coach-timer-v6';
+const CACHE = 'coach-timer-v7';
 const ASSETS = [
   './',
   './index.html',

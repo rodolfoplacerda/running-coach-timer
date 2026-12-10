@@ -876,12 +876,57 @@ async function skipInterval() {
   refreshAthletesAll();
 }
 
+/** Pergunta como terminar: 'save' | 'discard' | null (continuar). */
+function askFinish(s) {
+  const total = Object.values(s.passes).reduce((a, p) => a + p.length, 0);
+  return new Promise((res) => {
+    let done = false;
+    const fin = (v) => { if (done) return; done = true; res(v); };
+    openSheet({
+      title: 'Terminar aula?',
+      render: () => `<p class="muted">${s.athletes.length} atletas · ${total} passagens.</p>
+        <div class="list">
+          <button class="item btn primary" data-sact="save">${ICON.stop}<span class="grow" style="text-align:left"><b>Terminar e guardar</b><br><span class="small">Vai para o histórico; pode corrigir passagens depois.</span></span></button>
+          <button class="item btn danger" data-sact="discard">✕<span class="grow" style="text-align:left"><b>Terminar sem guardar</b><br><span class="small">Para testes: os dados desta aula são apagados.</span></span></button>
+          <button class="item btn" data-sact="cont">${ICON.play}<span class="grow" style="text-align:left">Continuar a aula</span></button>
+        </div>`,
+      actions: {
+        save: (b, e, sh) => { fin('save'); sh.close(true); },
+        discard: (b, e, sh) => { fin('discard'); sh.close(true); },
+        cont: (b, e, sh) => { fin(null); sh.close(true); },
+      },
+      onClose: () => fin(null),
+    });
+  });
+}
+
+function discardSession(s) {
+  S.active = null;
+  saveActive();
+  ui.setup = null;
+  updateWake();
+  render(true);
+  toast('Aula terminada sem guardar.', {
+    ms: 10000,
+    action: 'Repor',
+    onAction: () => {
+      if (S.active) return toast('Já há outra aula ativa.');
+      S.active = s;
+      saveActive();
+      updateWake();
+      go('aula');
+      render(true);
+      toast('Aula reposta.');
+    },
+  });
+}
+
 async function finishSession() {
   const s = S.active;
   if (!s) return;
-  const total = Object.values(s.passes).reduce((a, p) => a + p.length, 0);
-  const ok = await confirmBox('Terminar aula?', `O cronómetro pára e a aula é guardada no histórico (${s.athletes.length} atletas, ${total} passagens). Pode continuar a corrigir passagens depois.`, { ok: 'Terminar e guardar', danger: true });
-  if (!ok) return;
+  const choice = await askFinish(s);
+  if (!choice || S.active !== s) return;
+  if (choice === 'discard') return discardSession(s);
   const now = Date.now();
   const el = C.elapsedAt(s, now);
   C.syncTimeline(s, el);
@@ -920,7 +965,7 @@ function liveMenu() {
         <button class="item btn" data-sact="sound">🔊<span class="grow" style="text-align:left">Som: <b>${S.settings.sound ? 'ligado' : 'desligado'}</b></span></button>
         <button class="item btn" data-sact="settings">${ICON.gear}<span class="grow" style="text-align:left">Definições</span></button>
         <button class="item btn" data-sact="tabs">☰<span class="grow" style="text-align:left">Ir para outros separadores (a aula continua)</span></button>
-        ${s.status === 'running' ? `<button class="item btn danger" data-sact="finish">${ICON.stop}<span class="grow" style="text-align:left">Terminar aula</span></button>` : ''}
+        ${s.status === 'running' || s.status === 'paused' ? `<button class="item btn danger" data-sact="finish">${ICON.stop}<span class="grow" style="text-align:left">Terminar aula (guardar ou não)</span></button>` : ''}
       </div>`,
     actions: {
       add: (b, e, sh) => { sh.close(true); addLatecomer(); },
