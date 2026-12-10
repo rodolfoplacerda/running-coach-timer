@@ -1,7 +1,8 @@
 // Service worker — funcionamento offline.
-// Estratégia: responde da cache (instantâneo, funciona sem rede) e atualiza a cache em segundo plano.
-// Aumentar a versão sempre que os ficheiros mudarem (força atualização completa).
-const CACHE = 'coach-timer-v4';
+// Estratégia: cada versão é instalada de uma vez (todos os ficheiros descarregados de novo, sem
+// cache HTTP) e servida a partir da cache. Assim nunca se misturam ficheiros de versões diferentes.
+// Aumentar a versão sempre que os ficheiros mudarem.
+const CACHE = 'coach-timer-v5';
 const ASSETS = [
   './',
   './index.html',
@@ -16,7 +17,11 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  e.waitUntil(
+    caches.open(CACHE)
+      .then((c) => c.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' }))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (e) => {
@@ -32,24 +37,16 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
-  e.respondWith(
-    caches.open(CACHE).then(async (cache) => {
-      const scopePath = new URL(self.registration.scope).pathname;
-      const isAppShell = req.mode === 'navigate' && (url.pathname === scopePath || url.pathname === scopePath + 'index.html');
-      const key = isAppShell ? './index.html' : req;
-      const cached = await cache.match(key, { ignoreSearch: true });
-      const network = fetch(req)
-        .then((res) => {
-          if (res && res.ok) cache.put(key, res.clone());
-          return res;
-        })
-        .catch(() => null);
-      if (cached) {
-        e.waitUntil(network);
-        return cached;
-      }
-      const res = await network;
-      return res || new Response('Offline', { status: 503, statusText: 'Offline' });
-    })
-  );
+  e.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    const scopePath = new URL(self.registration.scope).pathname;
+    const isAppShell = req.mode === 'navigate' && (url.pathname === scopePath || url.pathname === scopePath + 'index.html');
+    const cached = await cache.match(isAppShell ? './index.html' : req, { ignoreSearch: true });
+    if (cached) return cached;
+    try {
+      return await fetch(req);
+    } catch {
+      return new Response('Offline', { status: 503, statusText: 'Offline' });
+    }
+  })());
 });

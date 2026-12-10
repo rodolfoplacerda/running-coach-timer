@@ -370,8 +370,10 @@ function viewSetup() {
     </div>`).join('')}</div>` : '<div class="empty">Adicione atletas acima ou no separador Atletas.</div>'}
 
   <div style="height:14px"></div>
-  <button class="btn primary big block" data-act="prepareSession" ${!route || !sel.size ? 'disabled' : ''}>PREPARAR AULA</button>
-  <p class="small muted" style="text-align:center">Depois de preparar, todos começam em simultâneo ao tocar em INICIAR.</p>
+  <button class="btn primary big block" data-act="prepareSession" ${!route || !sel.size ? 'style="opacity:.45"' : ''}>PREPARAR AULA</button>
+  ${!route ? '<p class="small warn-t" style="text-align:center">Falta escolher o percurso (crie-o em Percursos).</p>'
+    : !sel.size ? '<p class="small warn-t" style="text-align:center">Falta selecionar os atletas desta aula: toque nos nomes acima (ou em <b>Todos</b>) até ficarem com ✔ verde.</p>'
+    : '<p class="small muted" style="text-align:center">Depois de preparar, todos começam em simultâneo ao tocar em INICIAR.</p>'}
   `;
 }
 
@@ -1688,8 +1690,13 @@ const A = {
     if (!route) return toast('Escolha um percurso.');
     const errs = C.validateRoute(route);
     if (errs.length) return toast('Percurso inválido: ' + errs[0]);
-    if (!su.ids.length) return toast('Selecione atletas.');
-    S.active = createSession();
+    if (!su.ids.length) return toast('Selecione os atletas desta aula (toque nos nomes ou em Todos).');
+    try {
+      S.active = createSession();
+    } catch (e) {
+      console.error(e);
+      return toast('Erro ao preparar a aula: ' + e.message + '. Feche e volte a abrir a app.', { ms: 8000 });
+    }
     saveActive();
     Snd.unlock();
     render(true);
@@ -2166,7 +2173,17 @@ window.addEventListener('storage', (e) => {
   updateWake();
   requestAnimationFrame(loop);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e));
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').then((r) => r.update()).catch((e) => console.warn('SW', e));
+    // nova versão instalada: recarrega já se não houver aula a decorrer; senão avisa
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded) return;
+      const busy = S.active && (S.active.status === 'running' || S.active.status === 'paused');
+      if (busy) return toast('Há uma versão nova da app. Será usada quando reabrir a app depois da aula.', { ms: 6000 });
+      reloaded = true;
+      location.reload();
+    });
   }
   window.__coach = { S, C, ui, registerPass, tick, render, go }; // apoio a testes
 })();
