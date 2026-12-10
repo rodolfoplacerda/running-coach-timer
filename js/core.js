@@ -202,6 +202,12 @@ export function resolveStart(route, name) {
   const norm = (p) => strip(p.name || '').replace(/\s+/g, ' ').trim();
   let hit = pts.filter((p) => norm(p) === q);
   if (hit.length !== 1) hit = pts.filter((p) => norm(p).includes(q) || q.includes(norm(p)));
+  if (hit.length !== 1) {
+    // código da marca: "M3", "marca 3", "m3 tras" → ponto cujo nome começa por M3
+    const code = (s) => { const m = s.replace(/^marca\s*/, 'm').match(/^([a-z]{0,2}\d+)\b/); return m ? m[1] : null; };
+    const c = code(q);
+    if (c) hit = pts.filter((p) => code(norm(p)) === c);
+  }
   if (hit.length !== 1) return null;
   return { pos: pointPos(route, hit[0]), name: hit[0].name, pointId: hit[0].id || '' };
 }
@@ -421,12 +427,39 @@ export function intervalIndexAt(realized, t) {
 }
 
 // ---------------------------------------------------------------- análise
-/** Partidas de série já ocorridas: [{at, pos, name, ivIdx}] por ordem de tempo. */
-export function seriesStarts(realized) {
+/** Intervalo de transição (descanso, recuperação/trote ou bloco manual como um briefing). */
+export const isTransition = (iv) => !!iv && (iv.isRest || iv.type === 'recovery' || iv.dur === 0);
+
+/**
+ * Partida "pendente": se o intervalo 'cur' é uma transição e, sem esforço pelo meio, o próximo
+ * bloco tem partida definida, os atletas já estão a caminho desse ponto — devolve essa partida.
+ */
+export function pendingStart(intervals, cur) {
+  if (!intervals || cur == null || cur < 0 || cur >= intervals.length) return null;
+  if (intervals[cur].start || !isTransition(intervals[cur])) return null;
+  for (let j = cur + 1; j < intervals.length; j++) {
+    if (intervals[j].start) return intervals[j].start;
+    if (!isTransition(intervals[j])) return null;
+  }
+  return null;
+}
+
+/**
+ * Partidas de série já ocorridas: [{at, pos, name, ivIdx, pending}] por ordem de tempo.
+ * pending = início da transição (briefing/trote) antes de uma série com partida: a posição
+ * passa logo a ser a da partida, mas as passagens nessa transição não contam para ritmo/distância.
+ */
+export function seriesStarts(realized, intervals = null) {
   const out = [];
   (realized || []).forEach((r, k) => {
+    if (r.after) return;
     const s = r.iv && r.iv.start;
-    if (s && !r.after) out.push({ at: r.start, pos: s.pos, name: s.name, ivIdx: k });
+    if (s) { out.push({ at: r.start, pos: s.pos, name: s.name, ivIdx: k, pending: false }); return; }
+    const ps = pendingStart(intervals, r.i);
+    if (!ps) return;
+    const prev = out.at(-1);
+    if (prev && prev.pending && prev.pos === ps.pos && prev.ivIdx === k - 1) return; // mesma transição em cadeia
+    out.push({ at: r.start, pos: ps.pos, name: ps.name, ivIdx: k, pending: true });
   });
   return out;
 }
@@ -438,11 +471,13 @@ export function seriesStarts(realized) {
  * a sequência de pontos recomeça nesse ponto no instante em que o intervalo começa;
  * o tempo e a distância entre a última passagem anterior e essa partida não contam
  * (deslocação/recuperação não medida). Distância, tempo e médias somam só segmentos medidos.
+ * intervals: alinhamento completo (para saber a partida da série seguinte durante briefing/trote:
+ * a posição assume logo essa partida, independentemente de onde o atleta ficou).
  */
-export function athleteStats(route, passes, startT = 0, realized = null) {
-  const starts = seriesStarts(realized);
+export function athleteStats(route, passes, startT = 0, realized = null, intervals = null) {
+  const starts = seriesStarts(realized, intervals);
   const segs = [];
-  let run = { at: startT, pos: 0, name: '', k: -1 }; // troço atual (k = índice em starts)
+  let run = { at: startT, pos: 0, name: '', k: -1, pending: false }; // troço atual (k = índice em starts)
   let runN = 0; // passagens no troço atual
   let runIdx = 0;
   let prevRunD = 0;
@@ -458,18 +493,20 @@ export function athleteStats(route, passes, startT = 0, realized = null) {
     const kk = latestBefore(p.t);
     if (kk > run.k && kk >= 0) {
       const st = starts[kk];
-      run = { at: Math.max(st.at, startT), pos: st.pos, name: st.name, k: kk };
+      run = { at: Math.max(st.at, startT), pos: st.pos, name: st.name, k: kk, pending: st.pending };
       if (segs.length) runIdx++;
       runN = 0;
       prevRunD = 0;
       prevT = run.at;
     }
     const info = passInfo(route, runN, run.pos);
-    const d = info.dist - prevRunD;
-    const dt = p.t - prevT;
+    const untimed = run.pending; // passagem durante briefing/trote antes da série: não conta
+    const d = untimed ? 0 : info.dist - prevRunD;
+    const dt = untimed ? 0 : p.t - prevT;
     cumD += d;
     cumT += Math.max(0, dt);
     const seg = {
+      untimed,
       n: i,
       lap: info.lap,
       pointIdx: info.idx,
@@ -503,10 +540,10 @@ export function athleteStats(route, passes, startT = 0, realized = null) {
   const lastStart = lastK >= 0 ? starts[lastK] : null;
   if (lastStart && lastK > run.k && (!last || lastStart.at >= last.t)) {
     const info = passInfo(route, 0, lastStart.pos);
-    next = { ...info, dist: cumD + info.dist, from: lastStart.name };
+    next = { ...info, dist: cumD + info.dist, from: lastStart.name, pending: lastStart.pending };
   } else {
     const info = passInfo(route, runN, run.pos);
-    next = { ...info, dist: cumD + (info.dist - prevRunD), from: null };
+    next = { ...info, dist: cumD + (run.pending ? 0 : info.dist - prevRunD), from: run.pending ? run.name : null, pending: run.pending };
   }
   return {
     count: segs.length,
@@ -563,7 +600,7 @@ export function sessionSummary(session) {
   const end = session.status === 'finished' ? session.endElapsed : null;
   const realized = realizedIntervals(session, end ?? Infinity);
   const rows = session.athletes.map((a) => {
-    const st = athleteStats(route, session.passes[a.id] || [], a.startT || 0, realized);
+    const st = athleteStats(route, session.passes[a.id] || [], a.startT || 0, realized, session.intervals);
     return { athlete: a, stats: st };
   });
   return { realized, rows };

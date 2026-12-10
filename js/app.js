@@ -505,7 +505,7 @@ function realizedOf(s) {
 }
 
 function athStats(s, a) {
-  return C.athleteStats(s.route, s.passes[a.id] || [], a.startT || 0, realizedOf(s));
+  return C.athleteStats(s.route, s.passes[a.id] || [], a.startT || 0, realizedOf(s), s.intervals);
 }
 
 function athletesHTML() {
@@ -520,6 +520,7 @@ function athletesHTML() {
 function nextLabel(st) {
   const n = st.next;
   if (!n.point) return '';
+  if (n.pending) return `${esc(n.point.name)} · série seguinte parte de ${esc(n.from)}`;
   return `${esc(n.point.name)} · ${C.fmtDist(n.dist)}${n.lap > 1 ? ` · V${n.lap}` : ''}${n.from ? ` · partida ${esc(n.from)}` : ''}`;
 }
 
@@ -1076,7 +1077,7 @@ function openPassEditor(ref, aid) {
       if (!a) return '<p>Atleta não encontrado.</p>';
       const passes = s.passes[aid] || [];
       const realized = C.realizedIntervals(s, s.status === 'finished' ? s.endElapsed : Infinity);
-      const stats = C.athleteStats(s.route, passes, a.startT || 0, realized);
+      const stats = C.athleteStats(s.route, passes, a.startT || 0, realized, s.intervals);
       const est = s.route.precise ? '' : '≈';
       let editor = '';
       if (st.sel != null && passes[st.sel]) {
@@ -1100,7 +1101,7 @@ function openPassEditor(ref, aid) {
         ${editor}
         ${passes.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>Ponto</th><th>Tempo</th><th>Parcial</th><th>km/h</th><th>Intervalo</th></tr></thead><tbody>
           ${stats.segs.map((g) => `<tr class="click" data-sact="sel" data-i="${g.n}" style="${st.sel === g.n ? 'background:var(--accent-soft)' : ''}">
-            <td class="dim">${g.n + 1}</td><td>${g.runStart ? `<div class="xs accent">▶ partida ${esc(g.runStart)}</div>` : ''}${esc(g.pointName)} <span class="dim">V${g.lap}</span>${g.edited ? ' <span class="warn-t">✎</span>' : ''}</td>
+            <td class="dim">${g.n + 1}</td><td>${g.runStart && !g.untimed ? `<div class="xs accent">▶ partida ${esc(g.runStart)}</div>` : ''}${esc(g.pointName)} <span class="dim">V${g.lap}</span>${g.untimed ? ' <span class="xs muted">(antes da série · não conta)</span>' : ''}${g.edited ? ' <span class="warn-t">✎</span>' : ''}</td>
             <td>${C.fmtClock(g.t)}</td><td>${C.fmtClock(g.dt)}</td><td>${C.fmtSpeed(g.speed)}</td>
             <td class="small">${g.ivIdx >= 0 ? `<span class="dot" style="background:${realized[g.ivIdx].iv.color}"></span> ${esc(C.ivLabel(realized[g.ivIdx]))}` : '—'}</td></tr>`).join('')}
         </tbody></table></div>` : '<div class="empty">Sem passagens.</div>'}
@@ -1130,7 +1131,7 @@ function openPassEditor(ref, aid) {
         const s = getS();
         const passes = s.passes[aid];
         const a = s.athletes.find((x) => x.id === aid);
-        const seg = C.athleteStats(s.route, passes, a.startT || 0, realizedOf(s)).segs[st.sel];
+        const seg = C.athleteStats(s.route, passes, a.startT || 0, realizedOf(s), s.intervals).segs[st.sel];
         const ok = await confirmBox('Eliminar passagem?', `Eliminar a passagem ${st.sel + 1} (${esc(seg ? seg.pointName : '')}, ${C.fmtClock(passes[st.sel].t)})? As passagens seguintes recuam um ponto na sequência.`, { ok: 'Eliminar', danger: true });
         if (!ok) return;
         passes.splice(st.sel, 1);
@@ -1232,7 +1233,7 @@ function viewAthlete(id) {
   const name = a ? a.name : sessions[0]?.athletes.find((x) => x.id === id)?.name || 'Atleta';
   const rows = sessions.map((s) => {
     const at = s.athletes.find((x) => x.id === id);
-    const st = C.athleteStats(s.route, s.passes[id] || [], at.startT || 0, realizedOf(s));
+    const st = C.athleteStats(s.route, s.passes[id] || [], at.startT || 0, realizedOf(s), s.intervals);
     return { s, st };
   });
   const pts = rows.filter((r) => r.st.avgSpeed).map((r) => ({ label: C.fmtDate(r.s.startWall || r.s.createdAt), y: r.st.avgSpeed }));
@@ -1539,7 +1540,7 @@ function openSessionAthlete(sid, aid) {
       const a = s.athletes.find((x) => x.id === aid);
       if (!a) return '<p>Atleta retirado.</p>';
       const realized = C.realizedIntervals(s, s.endElapsed);
-      const st = C.athleteStats(s.route, s.passes[aid] || [], a.startT || 0, realized);
+      const st = C.athleteStats(s.route, s.passes[aid] || [], a.startT || 0, realized, s.intervals);
       const est = s.route.precise ? '' : '≈';
       const mx = Math.max(1, ...st.segs.map((g) => g.speed || 0));
       const br = C.intervalBreakdown(st, realized);
@@ -1562,7 +1563,7 @@ function openSessionAthlete(sid, aid) {
         ${st.segs.map((g, i) => {
           const prev = i ? st.segs[i - 1].speed : null;
           const tr = prev && g.speed ? (g.speed >= prev ? '<span class="trend-up">▲</span>' : '<span class="trend-down">▼</span>') : '';
-          return `<tr><td class="dim">${g.n + 1}</td><td>${g.runStart ? `<div class="xs accent">▶ partida ${esc(g.runStart)}</div>` : ''}${esc(g.pointName)} <span class="dim">V${g.lap}</span></td><td>${C.fmtDist(g.dist)}</td><td>${C.fmtClock(g.t)}</td><td>${C.fmtClock(g.dt)}</td><td>${C.fmtPace(g.pace)}</td><td>${C.fmtSpeed(g.speed)} ${tr}</td><td>${C.fmtPace(g.cumPace)}</td></tr>`;
+          return `<tr><td class="dim">${g.n + 1}</td><td>${g.runStart && !g.untimed ? `<div class="xs accent">▶ partida ${esc(g.runStart)}</div>` : ''}${esc(g.pointName)} <span class="dim">V${g.lap}</span>${g.untimed ? ' <span class="xs muted">(não conta)</span>' : ''}</td><td>${C.fmtDist(g.dist)}</td><td>${C.fmtClock(g.t)}</td><td>${C.fmtClock(g.dt)}</td><td>${C.fmtPace(g.pace)}</td><td>${C.fmtSpeed(g.speed)} ${tr}</td><td>${C.fmtPace(g.cumPace)}</td></tr>`;
         }).join('')}
       </tbody></table></div>` : ''}
       <div class="btn-row" style="margin-top:14px"><button class="btn" data-sact="edit">${ICON.edit}Corrigir passagens</button><button class="btn" data-sact="evo">Evolução do atleta</button></div>`;

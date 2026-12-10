@@ -340,6 +340,42 @@ t('parsePlanText com partida (@ e "partida:")', () => {
   eq(C.applyStarts(ivs2, RE), ['Ponte']);
 });
 
+const IVS = [
+  { name: 'Prog', type: 'progressive', dur: 180000, start: { pos: 117, name: 'M1' } },
+  { name: 'Briefing', type: 'custom', dur: 0, start: null },
+  { name: '1\'', type: 'effort', dur: 60000, start: { pos: 268, name: 'M2' } },
+  { name: 'Trote', type: 'recovery', dur: 90000, isRest: true, start: null },
+  { name: '2\'', type: 'effort', dur: 120000, start: { pos: 117, name: 'M1' } },
+];
+const realUpTo = (n, ends) => IVS.slice(0, n).map((iv, i) => ({ i, start: ends[i], end: ends[i + 1] ?? Infinity, iv }));
+const ENDS = [0, 180000, 300000, 360000, 450000];
+t('pendingStart: briefing/trote antes de série com partida', () => {
+  eq(C.pendingStart(IVS, 1).name, 'M2');
+  eq(C.pendingStart(IVS, 3).name, 'M1');
+  eq(C.pendingStart(IVS, 0), null, 'esforço');
+  eq(C.pendingStart(IVS, 2), null, 'série com partida');
+});
+t('durante o briefing o próximo ponto já é o da partida seguinte', () => {
+  const st = C.athleteStats(RE, [{ t: 40000 }, { t: 100000 }], 0, realUpTo(2, ENDS), IVS);
+  eq(st.segs.map((s) => s.pointName), ['M2 Trás Effect', 'M3 Porta Effect']);
+  eq([st.next.point.name, st.next.from, st.next.pending], ['M3 Porta Effect', 'M2', true]);
+});
+t('passagem no trote antes da série: ponto da partida seguinte, não conta', () => {
+  const ps = [{ t: 330000 }, { t: 400000 }, { t: 480000 }];
+  const st = C.athleteStats(RE, ps, 0, realUpTo(5, ENDS), IVS);
+  eq(st.segs.map((s) => s.pointName), ['M3 Porta Effect', 'M2 Trás Effect', 'M2 Trás Effect']);
+  eq(st.segs.map((s) => s.untimed), [false, true, false]);
+  eq(st.segs.map((s) => s.d), [71, 0, 151]);
+  eq(st.dist, 222); eq(st.runTime, 30000 + 30000);
+  eq([st.next.point.name, st.next.pending], ['M3 Porta Effect', false]);
+});
+t('resolveStart pelo código da marca', () => {
+  const R = C.normalizeRoute({ lapDistance: 335, points: [{ id: 'a', name: 'M2 estrada', dist: 115 }, { id: 'b', name: 'M3 parte de trás', dist: 265 }, { id: 'c', name: 'M1 porta do Effect', dist: 335 }] });
+  eq(C.resolveStart(R, 'M3 Trás Effect').pointId, 'b');
+  eq(C.resolveStart(R, 'marca 1').pointId, 'c');
+  eq(C.resolveStart(R, 'M3').pos, 265);
+});
+
 // ---------------------------------------------------------- relatório
 const box = document.getElementById('out');
 const fails = results.filter((r) => !r.ok);
