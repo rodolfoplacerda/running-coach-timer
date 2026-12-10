@@ -1,7 +1,7 @@
 // Service worker — funcionamento offline.
 // Estratégia: responde da cache (instantâneo, funciona sem rede) e atualiza a cache em segundo plano.
 // Aumentar a versão sempre que os ficheiros mudarem (força atualização completa).
-const CACHE = 'coach-timer-v3';
+const CACHE = 'coach-timer-v4';
 const ASSETS = [
   './',
   './index.html',

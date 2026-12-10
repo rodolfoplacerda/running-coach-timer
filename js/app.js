@@ -331,7 +331,7 @@ function planSummary(p) {
   const total = C.planTotalSec(p);
   const manual = C.planHasManual(p);
   return `${timelineBar(p)}<div class="small muted">${p.blocks.length} bloco${p.blocks.length === 1 ? '' : 's'} · ${C.expandPlan(p).length} intervalos · ${C.fmtDur(total)}${manual ? ' + manual' : ''}</div>
-  <div class="small" style="margin-top:6px">${p.blocks.map((b) => `<div class="row" style="gap:6px;margin:3px 0"><span class="dot" style="background:${C.blockColor(b)}"></span><span>${b.reps > 1 ? `<b>${b.reps}×</b> ` : ''}${esc(b.name)} ${C.fmtDurHuman(b.duration)}${b.rest > 0 ? ` <span class="muted">+ ${esc(b.restName || 'Recuperação')} ${C.fmtDurHuman(b.rest)}</span>` : ''}</span></div>`).join('')}</div>`;
+  <div class="small" style="margin-top:6px">${p.blocks.map((b) => `<div class="row" style="gap:6px;margin:3px 0"><span class="dot" style="background:${C.blockColor(b)}"></span><span>${b.reps > 1 ? `<b>${b.reps}×</b> ` : ''}${esc(b.name)} ${C.fmtDurHuman(b.duration)}${b.start ? ` <span class="accent">@ ${esc(b.start)}</span>` : ''}${b.rest > 0 ? ` <span class="muted">+ ${esc(b.restName || 'Recuperação')} ${C.fmtDurHuman(b.rest)}</span>` : ''}</span></div>`).join('')}</div>`;
 }
 
 function viewSetup() {
@@ -358,6 +358,7 @@ function viewSetup() {
     ${S.plans.map((p) => `<option value="${p.id}" ${p.id === su.planId ? 'selected' : ''}>${esc(p.name)} (${C.fmtDur(C.planTotalSec(p))})</option>`).join('')}
   </select>
   ${plan ? `<div class="card" style="margin-top:8px">${planSummary(plan)}</div>` : ''}
+  ${plan && route ? setupStartsHTML(plan, route) : ''}
 
   <div class="row between"><h3>Atletas <span class="badge-num">${sel.size}</span></h3>
     <div class="row" style="gap:6px"><button class="btn sm" data-act="setupAll">Todos</button><button class="btn sm" data-act="setupNone">Nenhum</button></div></div>
@@ -374,6 +375,16 @@ function viewSetup() {
   `;
 }
 
+function setupStartsHTML(plan, route) {
+  const ivs = C.expandPlan(plan);
+  const missing = C.applyStarts(ivs, C.normalizeRoute(route));
+  const sum = startsSummaryHTML(ivs);
+  if (!sum && !missing.length) return '';
+  return `<div class="card small" style="margin-top:8px"><b>Partida de cada série</b><div style="margin-top:6px">${sum}</div>
+    ${missing.length ? `<div class="errors" style="margin-top:8px">Não existe${missing.length > 1 ? 'm' : ''} no percurso "${esc(route.name)}": ${missing.map((m) => `<b>${esc(m)}</b>`).join(', ')}. Essas séries continuam onde estão — pode escolher a partida depois de preparar a aula.</div>` : ''}
+    <div class="xs muted" style="margin-top:6px">Pode alterar depois de preparar (e durante a aula, no menu ⋯).</div></div>`;
+}
+
 function createSession() {
   const su = ensureSetup();
   const route = C.normalizeRoute(S.routes.find((r) => r.id === su.routeId));
@@ -383,6 +394,8 @@ function createSession() {
   const roster = ids.map((id) => S.athletes.find((a) => a.id === id)).sort(byName);
   const nameInput = $('#setup-name');
   const name = (nameInput && nameInput.value.trim()) || `Aula ${C.fmtDateTime(Date.now())}`;
+  const intervals = C.expandPlan(plan);
+  C.applyStarts(intervals, route);
   return {
     id: C.uid(),
     v: 1,
@@ -390,7 +403,7 @@ function createSession() {
     createdAt: Date.now(),
     route,
     plan,
-    intervals: C.expandPlan(plan),
+    intervals,
     athletes: roster.map((a) => ({ id: a.id, name: a.name, startT: 0 })),
     passes: Object.fromEntries(roster.map((a) => [a.id, []])),
     status: 'ready',
@@ -429,7 +442,8 @@ function viewLive() {
         <button class="${view === 'table' ? 'on' : ''}" data-act="setView" data-v="table">Tabela</button>
       </div>
     </div>
-    ${s.status === 'ready' ? `<div class="info" style="margin-bottom:10px">${s.athletes.length} atletas prontos. Toque em <b>INICIAR</b> para arrancar o cronómetro de todos em simultâneo${S.settings.startCountdown !== false ? ' (contagem 3-2-1)' : ''}.</div>` : ''}
+    ${s.status === 'ready' ? `<div class="info" style="margin-bottom:10px">${s.athletes.length} atletas prontos. Toque em <b>INICIAR</b> para arrancar o cronómetro de todos em simultâneo${S.settings.startCountdown !== false ? ' (contagem 3-2-1)' : ''}.</div>
+      ${s.intervals.length ? `<div class="card small" style="margin-bottom:10px"><div class="row between"><b>Partida de cada série</b><button class="btn sm" data-act="editStarts">Alterar</button></div><div id="ready-starts" style="margin-top:6px">${startsSummaryHTML(s.intervals) || 'Nenhuma partida definida: a sequência de pontos continua sempre.'}</div></div>` : ''}` : ''}
     <div id="athletes">${athletesHTML()}</div>
   </div>
   <div class="ctrl" id="ctrl">${ctrlHTML()}</div>`;
@@ -473,16 +487,23 @@ function ivBoxInner() {
       <div style="min-width:0">
         <div class="ivname ellipsis">${esc(iv.name)}</div>
         <div class="ivrep">${iv.reps > 1 ? `Rep ${iv.rep}/${iv.reps} · ` : ''}${esc(label)} · ${ts.index + 1}/${ts.total}</div>
+        ${iv.start ? `<div class="ivrep ellipsis">Partida: <b>${esc(iv.start.name)}</b></div>` : ''}
       </div>
       <div class="right"><div class="ivcd clock" id="ivcd">${manual ? '0:00.0' : C.fmtCountdown(ts.remaining)}</div>${manual ? '<div class="xs" style="opacity:.75">manual · toque em Avançar</div>' : ''}</div>
     </div>
-    <div class="ivnext ellipsis">Seguinte: ${ts.next ? `<b>${esc(ts.next.name)}</b> ${ts.next.dur ? C.fmtDur(ts.next.dur / 1000) : '(manual)'}${ts.next.reps > 1 ? ` · ${ts.next.rep}/${ts.next.reps}` : ''}` : '<b>fim do treino</b>'}</div>
+    <div class="ivnext ellipsis">Seguinte: ${ts.next ? `<b>${esc(ts.next.name)}</b> ${ts.next.dur ? C.fmtDur(ts.next.dur / 1000) : '(manual)'}${ts.next.reps > 1 ? ` · ${ts.next.rep}/${ts.next.reps}` : ''}${ts.next.start ? ` · partida <b>${esc(ts.next.start.name)}</b>` : ''}` : '<b>fim do treino</b>'}</div>
     <div class="bar" id="ivbar"></div>
   </div>`;
 }
 
+/** Intervalos realizados de uma sessão (na aula pronta, o 1.º intervalo conta como iniciado). */
+function realizedOf(s) {
+  if (s.status === 'ready') return s.intervals.length ? [{ i: 0, start: 0, end: Infinity, iv: s.intervals[0] }] : [];
+  return C.realizedIntervals(s, s.status === 'finished' ? s.endElapsed : Infinity);
+}
+
 function athStats(s, a) {
-  return C.athleteStats(s.route, s.passes[a.id] || [], a.startT || 0);
+  return C.athleteStats(s.route, s.passes[a.id] || [], a.startT || 0, realizedOf(s));
 }
 
 function athletesHTML() {
@@ -497,7 +518,7 @@ function athletesHTML() {
 function nextLabel(st) {
   const n = st.next;
   if (!n.point) return '';
-  return `${esc(n.point.name)} · ${C.fmtDist(n.dist)}${n.lap > 1 ? ` · V${n.lap}` : ''}`;
+  return `${esc(n.point.name)} · ${C.fmtDist(n.dist)}${n.lap > 1 ? ` · V${n.lap}` : ''}${n.from ? ` · partida ${esc(n.from)}` : ''}`;
 }
 
 function cardHTML(a) {
@@ -646,6 +667,7 @@ function tick(force = false) {
       }
       if (onLive) {
         refreshLiveChrome();
+        refreshAthletesAll(); // a partida de uma série muda o próximo ponto
         const b = $('#ivbox .ivbox');
         if (b) b.classList.add('ivflash');
       }
@@ -729,12 +751,12 @@ async function undoPass(aid) {
   if (!s) return;
   const arr = s.passes[aid] || [];
   if (!arr.length) return;
+  const a = s.athletes.find((x) => x.id === aid);
+  const lastName = athStats(s, a).last?.pointName || '';
   const removed = arr.pop();
   saveActive();
   refreshAthlete(aid);
-  const a = s.athletes.find((x) => x.id === aid);
-  const info = C.passInfo(s.route, arr.length);
-  toast(`${a.name}: anulada ${info.point.name} (${C.fmtClock(removed.t)})`, {
+  toast(`${a.name}: anulada ${lastName} (${C.fmtClock(removed.t)})`, {
     ms: 8000,
     action: 'Repor',
     onAction: () => {
@@ -848,6 +870,7 @@ async function skipInterval() {
     if (iv) Snd.speak(iv.name);
   }
   refreshLiveChrome();
+  refreshAthletesAll();
 }
 
 async function finishSession() {
@@ -890,6 +913,7 @@ function liveMenu() {
       <div class="list">
         <button class="item btn" data-sact="add">${ICON.plus}<span class="grow" style="text-align:left">Adicionar atleta a esta aula</span></button>
         <button class="item btn" data-sact="edit">${ICON.edit}<span class="grow" style="text-align:left">Corrigir passagens de um atleta</span></button>
+        ${s.intervals.length ? `<button class="item btn" data-sact="starts">🚩<span class="grow" style="text-align:left">Partida de cada série</span></button>` : ''}
         <button class="item btn" data-sact="sound">🔊<span class="grow" style="text-align:left">Som: <b>${S.settings.sound ? 'ligado' : 'desligado'}</b></span></button>
         <button class="item btn" data-sact="settings">${ICON.gear}<span class="grow" style="text-align:left">Definições</span></button>
         <button class="item btn" data-sact="tabs">☰<span class="grow" style="text-align:left">Ir para outros separadores (a aula continua)</span></button>
@@ -898,10 +922,72 @@ function liveMenu() {
     actions: {
       add: (b, e, sh) => { sh.close(true); addLatecomer(); },
       edit: (b, e, sh) => { sh.close(true); pickAthleteToEdit(); },
+      starts: (b, e, sh) => { sh.close(true); openStartsEditor(); },
       sound: (b, e, sh) => { S.settings.sound = !S.settings.sound; saveConfig(); Snd.unlock(); sh.refresh(); },
       settings: (b, e, sh) => { sh.close(true); go('aula', 'settings'); },
       tabs: (b, e, sh) => { sh.close(true); go('historico'); },
       finish: (b, e, sh) => { sh.close(true); finishSession(); },
+    },
+  });
+}
+
+// ------------------------------------------------------------- partidas das séries
+function startValue(st) {
+  if (!st) return '';
+  return st.pointId ? st.pointId : '@' + st.pos;
+}
+function startOptionsHTML(route, st) {
+  const cur = startValue(st);
+  const L = route.lapDistance;
+  const hasEnd = route.points.some((p) => Math.abs(p.dist - L) < 1e-9);
+  const opts = [['', '— continua onde está —']];
+  if (!hasEnd) opts.push(['@0', 'Início da volta (0 m)']);
+  for (const p of route.points) opts.push([p.id, `${p.name} (${C.fmtDist(p.dist)})`]);
+  return opts.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
+}
+function startFromValue(route, v) {
+  if (!v) return null;
+  if (v[0] === '@') return { pos: +v.slice(1) || 0, name: 'Início da volta', pointId: '' };
+  const p = route.points.find((x) => x.id === v);
+  return p ? { pos: C.pointPos(route, p), name: p.name, pointId: p.id } : null;
+}
+
+/** Lista as partidas definidas (para a preparação e o ecrã "pronto"). */
+function startsSummaryHTML(ivs) {
+  const list = ivs.map((iv, i) => ({ iv, i })).filter((x) => x.iv.start);
+  if (!list.length) return '';
+  return list.map(({ iv }) => `<div class="row" style="gap:6px;margin:2px 0"><span class="dot" style="background:${iv.color}"></span><span>${esc(iv.name)}${iv.reps > 1 ? ` ${iv.rep}/${iv.reps}` : ''} → <b>${esc(iv.start.name)}</b></span></div>`).join('');
+}
+
+function openStartsEditor() {
+  const s = S.active;
+  if (!s || !s.intervals.length) return toast('Esta aula não tem treino.');
+  openSheet({
+    title: 'Partida de cada série',
+    full: true,
+    render: () => {
+      const el = C.elapsedAt(s, Date.now());
+      const ts = s.status === 'ready' ? { index: 0 } : C.timelineState(s, el);
+      const cur = ts.done ? s.intervals.length : ts.index;
+      return `<p class="small muted">Quando uma série com partida começa, a sequência de pontos de todos os atletas recomeça nesse ponto. O trajeto entre a última passagem e a partida (ex.: trote até à marca) não conta para distância nem ritmo.</p>
+        <div class="list">${s.intervals.map((iv, i) => iv.isRest ? '' : `
+          <div class="item" style="flex-direction:column;align-items:stretch;gap:6px;${i < cur ? 'opacity:.55' : ''}">
+            <div class="row" style="gap:6px"><span class="dot" style="background:${iv.color}"></span><b class="grow ellipsis">${i + 1}. ${esc(iv.name)}${iv.reps > 1 ? ` ${iv.rep}/${iv.reps}` : ''}</b><span class="small muted">${iv.dur ? C.fmtDur(iv.dur / 1000) : 'manual'}${i === cur ? ' · <span class="accent">agora</span>' : i < cur ? ' · feito' : ''}</span></div>
+            <select class="inp" data-start-iv="${i}">${startOptionsHTML(s.route, iv.start)}</select>
+          </div>`).join('')}</div>`;
+    },
+    foot: () => '<button class="btn primary" data-close>Feito</button>',
+    onInput: (e) => {
+      const i = e.target.dataset.startIv;
+      if (i == null) return;
+      const iv = s.intervals[+i];
+      iv.start = startFromValue(s.route, e.target.value);
+      saveActive();
+      refreshAthletesAll();
+      refreshLiveChrome();
+      const ready = $('#ready-starts');
+      if (ready) ready.innerHTML = startsSummaryHTML(s.intervals) || 'Nenhuma partida definida: a sequência de pontos continua sempre.';
+      toast(`${iv.name}: ${iv.start ? 'partida ' + iv.start.name : 'continua onde está'}`);
     },
   });
 }
@@ -1012,7 +1098,7 @@ function openPassEditor(ref, aid) {
         ${editor}
         ${passes.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>Ponto</th><th>Tempo</th><th>Parcial</th><th>km/h</th><th>Intervalo</th></tr></thead><tbody>
           ${stats.segs.map((g) => `<tr class="click" data-sact="sel" data-i="${g.n}" style="${st.sel === g.n ? 'background:var(--accent-soft)' : ''}">
-            <td class="dim">${g.n + 1}</td><td>${esc(g.pointName)} <span class="dim">V${g.lap}</span>${g.edited ? ' <span class="warn-t">✎</span>' : ''}</td>
+            <td class="dim">${g.n + 1}</td><td>${g.runStart ? `<div class="xs accent">▶ partida ${esc(g.runStart)}</div>` : ''}${esc(g.pointName)} <span class="dim">V${g.lap}</span>${g.edited ? ' <span class="warn-t">✎</span>' : ''}</td>
             <td>${C.fmtClock(g.t)}</td><td>${C.fmtClock(g.dt)}</td><td>${C.fmtSpeed(g.speed)}</td>
             <td class="small">${g.ivIdx >= 0 ? `<span class="dot" style="background:${realized[g.ivIdx].iv.color}"></span> ${esc(C.ivLabel(realized[g.ivIdx]))}` : '—'}</td></tr>`).join('')}
         </tbody></table></div>` : '<div class="empty">Sem passagens.</div>'}
@@ -1041,8 +1127,9 @@ function openPassEditor(ref, aid) {
       del: async () => {
         const s = getS();
         const passes = s.passes[aid];
-        const info = C.passInfo(s.route, st.sel);
-        const ok = await confirmBox('Eliminar passagem?', `Eliminar a passagem ${st.sel + 1} (${esc(info.point.name)}, ${C.fmtClock(passes[st.sel].t)})? As passagens seguintes recuam um ponto na sequência.`, { ok: 'Eliminar', danger: true });
+        const a = s.athletes.find((x) => x.id === aid);
+        const seg = C.athleteStats(s.route, passes, a.startT || 0, realizedOf(s)).segs[st.sel];
+        const ok = await confirmBox('Eliminar passagem?', `Eliminar a passagem ${st.sel + 1} (${esc(seg ? seg.pointName : '')}, ${C.fmtClock(passes[st.sel].t)})? As passagens seguintes recuam um ponto na sequência.`, { ok: 'Eliminar', danger: true });
         if (!ok) return;
         passes.splice(st.sel, 1);
         st.sel = null;
@@ -1143,7 +1230,7 @@ function viewAthlete(id) {
   const name = a ? a.name : sessions[0]?.athletes.find((x) => x.id === id)?.name || 'Atleta';
   const rows = sessions.map((s) => {
     const at = s.athletes.find((x) => x.id === id);
-    const st = C.athleteStats(s.route, s.passes[id] || [], at.startT || 0);
+    const st = C.athleteStats(s.route, s.passes[id] || [], at.startT || 0, realizedOf(s));
     return { s, st };
   });
   const pts = rows.filter((r) => r.st.avgSpeed).map((r) => ({ label: C.fmtDate(r.s.startWall || r.s.createdAt), y: r.st.avgSpeed }));
@@ -1252,7 +1339,7 @@ function openImportSheet(kind) {
     backdropClose: false,
     render: () => `
       <p class="small muted">${isPlan
-        ? 'Uma linha por bloco. Formato: <b>[N x] duração nome [+ descanso nome]</b>. Durações: 1:30, 90s, 2 min, 1\'30". Tipo detetado pelo nome (esforço, recuperação, progressivo, contínuo) ou entre [ ]. Use <b>[manual]</b> para blocos sem tempo.'
+        ? 'Uma linha por bloco. Formato: <b>[N x] duração nome [+ descanso nome]</b>. Durações: 1:30, 90s, 2 min, 1\'30". Tipo detetado pelo nome (esforço, recuperação, progressivo, contínuo) ou entre [ ]. Use <b>[manual]</b> para blocos sem tempo. Partida da série: <b>@ nome do ponto</b> (ex.: 1:00 Rápido @ Estrada + 1:30 Trote).'
         : 'Linhas <b>Volta: 400</b> e <b>Nome do ponto: distância</b>. Opcional: <b>Distâncias: medidas</b> ou <b>estimadas</b>.'}</p>
       <textarea class="inp" id="imp-text" placeholder="${esc(example)}" spellcheck="false" autocapitalize="off"></textarea>
       <div class="btn-row" style="margin-top:8px"><button class="btn sm" data-sact="example">Usar exemplo</button><button class="btn sm" data-sact="preview">Pré-visualizar</button></div>
@@ -1314,6 +1401,7 @@ function viewPlanEditor() {
   <div class="card" id="plan-preview">${planPreviewHTML(p)}</div>
   <h3>Blocos</h3>
   ${p.blocks.map((b, i) => blockEditorHTML(b, i, p.blocks.length)).join('')}
+  <datalist id="dl-points">${[...new Set(S.routes.flatMap((r) => r.points.map((pt) => pt.name)))].map((n) => `<option value="${esc(n)}">`).join('')}<option value="Início"></datalist>
   <button class="btn block" data-act="addBlock">${ICON.plus}Adicionar bloco</button>
   <div style="height:14px"></div>
   <button class="btn primary big block" data-act="savePlan">Guardar treino</button>
@@ -1354,6 +1442,7 @@ function blockEditorHTML(b, i, n) {
       <label class="f"><span>Descanso entre reps</span>${durInput(`blocks.${i}.rest`, b.rest)}</label>
       <label class="f"><span>Nome do descanso</span><input class="inp" data-bind="blocks.${i}.restName" value="${esc(b.restName || '')}" placeholder="Recuperação" autocomplete="off"></label>
     </div>
+    <label class="f"><span>Partida da série (opcional)</span><input class="inp" data-bind="blocks.${i}.start" value="${esc(b.start || '')}" list="dl-points" placeholder="Nome do ponto — vazio = continua onde está" autocomplete="off"></label>
     ${b.rest > 0 ? `<label class="check small"><input type="checkbox" data-bind="blocks.${i}.restAfterLast" data-type="bool" ${b.restAfterLast !== false ? 'checked' : ''}>Descanso também após a última repetição</label>` : ''}
     <div class="f"><span class="small muted" style="display:block;margin-bottom:6px;font-weight:600">Cor</span><div class="colors">${COLORS.map((c) => `<button data-act="blockColor" data-i="${i}" data-c="${c}" class="${(b.color || '') === c ? 'on' : ''}" style="background:${c || C.BLOCK_TYPES[b.type]?.color};${c ? '' : 'outline:2px dashed #fff3;outline-offset:2px'}" aria-label="${c || 'automática'}"></button>`).join('')}</div></div>
   </div>`;
@@ -1471,7 +1560,7 @@ function openSessionAthlete(sid, aid) {
         ${st.segs.map((g, i) => {
           const prev = i ? st.segs[i - 1].speed : null;
           const tr = prev && g.speed ? (g.speed >= prev ? '<span class="trend-up">▲</span>' : '<span class="trend-down">▼</span>') : '';
-          return `<tr><td class="dim">${g.n + 1}</td><td>${esc(g.pointName)} <span class="dim">V${g.lap}</span></td><td>${C.fmtDist(g.dist)}</td><td>${C.fmtClock(g.t)}</td><td>${C.fmtClock(g.dt)}</td><td>${C.fmtPace(g.pace)}</td><td>${C.fmtSpeed(g.speed)} ${tr}</td><td>${C.fmtPace(g.cumPace)}</td></tr>`;
+          return `<tr><td class="dim">${g.n + 1}</td><td>${g.runStart ? `<div class="xs accent">▶ partida ${esc(g.runStart)}</div>` : ''}${esc(g.pointName)} <span class="dim">V${g.lap}</span></td><td>${C.fmtDist(g.dist)}</td><td>${C.fmtClock(g.t)}</td><td>${C.fmtClock(g.dt)}</td><td>${C.fmtPace(g.pace)}</td><td>${C.fmtSpeed(g.speed)} ${tr}</td><td>${C.fmtPace(g.cumPace)}</td></tr>`;
         }).join('')}
       </tbody></table></div>` : ''}
       <div class="btn-row" style="margin-top:14px"><button class="btn" data-sact="edit">${ICON.edit}Corrigir passagens</button><button class="btn" data-sact="evo">Evolução do atleta</button></div>`;
@@ -1612,6 +1701,7 @@ const A = {
     saveActive();
     render(true);
   },
+  editStarts: () => openStartsEditor(),
   startSession: () => startSession(),
   pauseSession: () => pauseSession(),
   resumeSession: () => resumeSession(),

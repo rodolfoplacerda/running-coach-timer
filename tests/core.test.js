@@ -276,6 +276,70 @@ t('sessionTables', () => {
   eq(tb.summary[1][2], 250);
 });
 
+// ---------------------------------------------------------- partida por série
+const RE = C.normalizeRoute({ name: 'Effect', lapDistance: 339, points: [
+  { id: 'p3', name: 'M3 Porta Effect', dist: 339 }, { id: 'p1', name: 'M1 Estrada', dist: 117 }, { id: 'p2', name: 'M2 Trás Effect', dist: 268 },
+] });
+t('passInfo sem partida mantém a sequência normal', () => {
+  eq(C.passInfo(RE, 0).point.name, 'M1 Estrada'); eq(C.passInfo(RE, 0).dist, 117);
+  eq(C.passInfo(RE, 2).point.name, 'M3 Porta Effect'); eq(C.passInfo(RE, 2).dist, 339);
+  eq(C.passInfo(RE, 3).dist, 456); eq(C.passInfo(RE, 3).lap, 2);
+});
+t('passInfo a partir de um ponto intermédio', () => {
+  eq(C.routeOrder(RE, 117).map((o) => [o.point.name, o.off]), [['M2 Trás Effect', 151], ['M3 Porta Effect', 222], ['M1 Estrada', 339]]);
+  const i = C.passInfo(RE, 3, 117);
+  eq([i.point.name, i.dist, i.lap], ['M2 Trás Effect', 490, 2]);
+  eq(C.passInfo(RE, 0, 268).point.name, 'M3 Porta Effect'); eq(C.passInfo(RE, 0, 268).dist, 71);
+});
+t('resolveStart por nome (acentos, parcial, início)', () => {
+  eq(C.resolveStart(RE, 'm2 tras effect').pos, 268);
+  eq(C.resolveStart(RE, 'Trás').name, 'M2 Trás Effect');
+  eq(C.resolveStart(RE, 'Porta').pos, 0);
+  eq(C.resolveStart(RE, 'início').pos, 0);
+  eq(C.resolveStart(RE, 'Effect'), null, 'ambíguo');
+  eq(C.resolveStart(RE, 'xyz'), null);
+});
+const REAL = [
+  { i: 0, start: 0, end: 180000, iv: { name: 'Prog', start: null } },
+  { i: 1, start: 180000, end: 240000, iv: { name: '1\'', start: { pos: 268, name: 'M2' } } },
+  { i: 2, start: 240000, end: 330000, iv: { name: 'Trote', start: null } },
+  { i: 3, start: 330000, end: 450000, iv: { name: '2\'', start: { pos: 117, name: 'M1' } } },
+];
+t('athleteStats: séries recomeçam no ponto de partida', () => {
+  const ps = [30000, 70000, 195000, 220000, 260000, 360000].map((t) => ({ t }));
+  const st = C.athleteStats(RE, ps, 0, REAL);
+  eq(st.segs.map((s) => s.pointName), ['M1 Estrada', 'M2 Trás Effect', 'M3 Porta Effect', 'M1 Estrada', 'M2 Trás Effect', 'M2 Trás Effect']);
+  eq(st.segs.map((s) => s.d), [117, 151, 71, 117, 151, 151]);
+  eq(st.segs.map((s) => s.dt), [30000, 40000, 15000, 25000, 40000, 30000]);
+  eq(st.segs[2].runStart, 'M2'); eq(st.segs[5].runStart, 'M1'); eq(st.segs[3].runStart, null);
+  eq(st.dist, 758); eq(st.runTime, 180000);
+  near(st.avgSpeed, (758 / 180000) * 3600);
+  eq([st.next.point.name, st.next.dist, st.next.from], ['M3 Porta Effect', 829, null]);
+  eq(st.series, 3);
+});
+t('athleteStats: próximo ponto muda quando a série começa', () => {
+  const ps = [30000, 70000, 195000, 220000, 260000].map((t) => ({ t }));
+  const st = C.athleteStats(RE, ps, 0, REAL);
+  eq([st.next.point.name, st.next.from, st.next.dist], ['M2 Trás Effect', 'M1', 607 + 151]);
+  const st0 = C.athleteStats(RE, [], 0, REAL);
+  eq(st0.next.from, 'M1');
+});
+t('athleteStats: atleta que entra a meio de uma série', () => {
+  const st = C.athleteStats(RE, [{ t: 230000 }], 200000, REAL);
+  eq([st.segs[0].pointName, st.segs[0].d, st.segs[0].dt], ['M3 Porta Effect', 71, 30000]);
+});
+t('parsePlanText com partida (@ e "partida:")', () => {
+  const { plan } = C.parsePlanText('1:00 Rápido @ M2 Trás Effect + 1:30 Trote\n2\' Rápido (partida: Estrada)\nBriefing [manual]');
+  eq(plan.blocks.map((b) => [b.name, b.duration, b.rest, b.start]), [['Rápido', 60, 90, 'M2 Trás Effect'], ['Rápido', 120, 0, 'Estrada'], ['Briefing', 0, 0, '']]);
+  const back = C.parsePlanText(C.planToText(plan)).plan;
+  eq(back.blocks.map((b) => b.start), ['M2 Trás Effect', 'Estrada', '']);
+  const ivs = C.expandPlan(plan);
+  eq(C.applyStarts(ivs, RE), []);
+  eq(ivs.map((iv) => iv.start ? iv.start.pos : null), [268, null, 117, null]);
+  const ivs2 = C.expandPlan({ blocks: [C.newBlock({ start: 'Ponte' })] });
+  eq(C.applyStarts(ivs2, RE), ['Ponte']);
+});
+
 // ---------------------------------------------------------- relatório
 const box = document.getElementById('out');
 const fails = results.filter((r) => !r.ok);

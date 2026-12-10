@@ -49,6 +49,7 @@ Corrida contínua de 15 minutos
 - Durações: `1:30`, `90s`, `2 min`, `1'30"`, `15 minutos`.
 - O tipo é detetado pelo nome (esforço/rápido/forte, recuperação/lento/trote, progressivo, contínuo) ou indicado entre parênteses retos: `[esforço]`, `[recuperação]`, `[progressivo]`, `[contínuo]`, `[personalizado]`.
 - `[manual]` ou "livre" cria um bloco sem tempo: avança-se com o botão *Avançar*.
+- Partida da série: `@ nome do ponto` no fim (ex.: `1:00 Rápido @ Estrada + 1:30 Trote`) ou `(partida: Estrada)`. Quando essa série começa, a sequência de pontos de todos os atletas recomeça nesse ponto; o trajeto até lá (ex.: trote até à marca) não conta para distância nem ritmo. O nome é procurado no percurso da aula (sem acentos; serve parte do nome se for única; `Início` = origem da volta). Pode ser alterado na aula pronta ou durante a aula em ⋯ → *Partida de cada série*.
 - Depois de importar, o treino abre no editor para rever antes de guardar.
 
 ## Importar um percurso por texto

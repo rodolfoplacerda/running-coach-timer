@@ -155,14 +155,55 @@ export function validateRoute(route) {
   return errs;
 }
 
-/** Informação da n-ésima passagem (0-based) num percurso repetido em voltas. */
-export function passInfo(route, n) {
+/**
+ * Pontos pela ordem em que são encontrados a partir da posição 'startPos' (m desde a
+ * origem da volta), com a distância 'off' desde essa posição (0 < off <= volta).
+ */
+export function routeOrder(route, startPos = 0) {
+  const L = Number(route.lapDistance) || 0;
+  return route.points
+    .map((p, idx) => {
+      let off = L > 0 ? (((p.dist - startPos) % L) + L) % L : p.dist - startPos;
+      if (off < 1e-9) off = L;
+      return { idx, point: p, off };
+    })
+    .sort((a, b) => a.off - b.off);
+}
+
+/**
+ * Informação da n-ésima passagem (0-based) num percurso repetido em voltas,
+ * a partir da posição 'startPos' (0 = origem da volta). dist = distância desde a partida.
+ */
+export function passInfo(route, n, startPos = 0) {
   const P = route.points.length;
   if (!P || n < 0) return { lap: 0, idx: -1, point: null, dist: 0 };
+  const order = routeOrder(route, startPos);
   const lap = Math.floor(n / P);
-  const idx = n % P;
-  const point = route.points[idx];
-  return { lap: lap + 1, idx, point, dist: lap * route.lapDistance + point.dist };
+  const o = order[n % P];
+  return { lap: lap + 1, idx: o.idx, point: o.point, dist: lap * route.lapDistance + o.off };
+}
+
+/** Posição (m desde a origem da volta) de um ponto de partida; normaliza para [0, volta). */
+export function pointPos(route, point) {
+  const L = Number(route.lapDistance) || 0;
+  return L > 0 ? ((point.dist % L) + L) % L : point.dist;
+}
+
+/**
+ * Encontra o ponto de partida pelo nome (sem acentos/maiúsculas; aceita nome parcial
+ * se for único). "Início", "origem" ou "0" = origem da volta. Devolve {pos, name, pointId} ou null.
+ */
+export function resolveStart(route, name) {
+  if (!route || name == null) return null;
+  const q = strip(String(name)).replace(/\s+/g, ' ').trim();
+  if (!q) return null;
+  if (/^(0|0 ?m|inicio|inicio da volta|origem|partida)$/.test(q)) return { pos: 0, name: 'Início da volta', pointId: '' };
+  const pts = route.points || [];
+  const norm = (p) => strip(p.name || '').replace(/\s+/g, ' ').trim();
+  let hit = pts.filter((p) => norm(p) === q);
+  if (hit.length !== 1) hit = pts.filter((p) => norm(p).includes(q) || q.includes(norm(p)));
+  if (hit.length !== 1) return null;
+  return { pos: pointPos(route, hit[0]), name: hit[0].name, pointId: hit[0].id || '' };
 }
 
 /** Distância do segmento i -> i+1 (para mostrar no editor). */
@@ -201,6 +242,7 @@ export function newBlock(partial = {}) {
     restName: 'Recuperação',
     restAfterLast: true,
     color: '',
+    start: '', // ponto de partida da série (nome); '' = continua onde estava
     ...partial,
   };
 }
@@ -221,6 +263,7 @@ export function expandPlan(plan) {
         color: blockColor(b),
         dur: Math.max(0, Math.round((Number(b.duration) || 0) * 1000)),
         isRest: false,
+        startName: (b.start || '').trim(),
       });
       const rest = Number(b.rest) || 0;
       if (rest > 0 && (r < reps || b.restAfterLast !== false)) {
@@ -238,6 +281,20 @@ export function expandPlan(plan) {
     }
   });
   return out;
+}
+
+/**
+ * Associa a cada intervalo o ponto de partida definido no treino (iv.start = {pos, name, pointId}).
+ * Devolve os nomes que não existem no percurso.
+ */
+export function applyStarts(intervals, route) {
+  const missing = [];
+  for (const iv of intervals) {
+    if (!iv.startName) { iv.start = null; continue; }
+    iv.start = resolveStart(route, iv.startName);
+    if (!iv.start && !missing.includes(iv.startName)) missing.push(iv.startName);
+  }
+  return missing;
 }
 
 export function planTotalSec(plan) {
@@ -364,58 +421,109 @@ export function intervalIndexAt(realized, t) {
 }
 
 // ---------------------------------------------------------------- análise
+/** Partidas de série já ocorridas: [{at, pos, name, ivIdx}] por ordem de tempo. */
+export function seriesStarts(realized) {
+  const out = [];
+  (realized || []).forEach((r, k) => {
+    const s = r.iv && r.iv.start;
+    if (s && !r.after) out.push({ at: r.start, pos: s.pos, name: s.name, ivIdx: k });
+  });
+  return out;
+}
+
 /**
  * Estatísticas de um atleta.
  * passes: [{t}] ordenadas; startT: instante de partida do atleta (ms, normalmente 0).
+ * realized: intervalos realizados. Quando um intervalo tem ponto de partida (iv.start),
+ * a sequência de pontos recomeça nesse ponto no instante em que o intervalo começa;
+ * o tempo e a distância entre a última passagem anterior e essa partida não contam
+ * (deslocação/recuperação não medida). Distância, tempo e médias somam só segmentos medidos.
  */
 export function athleteStats(route, passes, startT = 0, realized = null) {
+  const starts = seriesStarts(realized);
   const segs = [];
-  let prevD = 0;
+  let run = { at: startT, pos: 0, name: '', k: -1 }; // troço atual (k = índice em starts)
+  let runN = 0; // passagens no troço atual
+  let runIdx = 0;
+  let prevRunD = 0;
   let prevT = startT;
+  let cumD = 0;
+  let cumT = 0;
+  let k = -1;
+  const latestBefore = (t) => {
+    while (k + 1 < starts.length && starts[k + 1].at < t) k++;
+    return k;
+  };
   passes.forEach((p, i) => {
-    const info = passInfo(route, i);
-    const d = info.dist - prevD;
+    const kk = latestBefore(p.t);
+    if (kk > run.k && kk >= 0) {
+      const st = starts[kk];
+      run = { at: Math.max(st.at, startT), pos: st.pos, name: st.name, k: kk };
+      if (segs.length) runIdx++;
+      runN = 0;
+      prevRunD = 0;
+      prevT = run.at;
+    }
+    const info = passInfo(route, runN, run.pos);
+    const d = info.dist - prevRunD;
     const dt = p.t - prevT;
-    const run = p.t - startT;
+    cumD += d;
+    cumT += Math.max(0, dt);
     const seg = {
       n: i,
       lap: info.lap,
       pointIdx: info.idx,
       pointName: info.point ? info.point.name : '?',
-      dist: info.dist,
+      dist: cumD, // distância medida acumulada na sessão
+      runDist: info.dist, // distância desde a partida da série
+      run: runIdx,
+      runStart: runN === 0 ? (run.name || null) : null, // 1.ª passagem de uma série com partida definida
       t: p.t,
       t0: prevT,
       d,
       dt,
       pace: d > 0 && dt > 0 ? dt / d : null, // s/km (ms/m == s/km)
       speed: d > 0 && dt > 0 ? (d / dt) * 3600 : null, // km/h (m/ms*3600)
-      cumPace: info.dist > 0 && run > 0 ? run / info.dist : null,
-      cumSpeed: info.dist > 0 && run > 0 ? (info.dist / run) * 3600 : null,
+      cumPace: cumD > 0 && cumT > 0 ? cumT / cumD : null,
+      cumSpeed: cumD > 0 && cumT > 0 ? (cumD / cumT) * 3600 : null,
       edited: !!p.edited,
       ivIdx: realized ? intervalIndexAt(realized, p.t) : -1,
     };
     segs.push(seg);
-    prevD = info.dist;
+    runN++;
+    prevRunD = info.dist;
     prevT = p.t;
   });
   const last = segs.at(-1) || null;
   const prev = segs.length > 1 ? segs.at(-2) : null;
   const speeds = segs.map((s) => s.speed).filter((v) => v);
+  // próxima passagem: se começou uma série depois da última passagem, recomeça nesse ponto
+  let next;
+  const lastK = starts.length - 1;
+  const lastStart = lastK >= 0 ? starts[lastK] : null;
+  if (lastStart && lastK > run.k && (!last || lastStart.at >= last.t)) {
+    const info = passInfo(route, 0, lastStart.pos);
+    next = { ...info, dist: cumD + info.dist, from: lastStart.name };
+  } else {
+    const info = passInfo(route, runN, run.pos);
+    next = { ...info, dist: cumD + (info.dist - prevRunD), from: null };
+  }
   return {
     count: segs.length,
     segs,
-    dist: last ? last.dist : 0,
+    dist: cumD,
     lastT: last ? last.t : null,
-    runTime: last ? last.t - startT : 0,
+    runTime: cumT,
     avgPace: last ? last.cumPace : null,
     avgSpeed: last ? last.cumSpeed : null,
     last,
     lastSpeed: last ? last.speed : null,
     prevSpeed: prev ? prev.speed : null,
-    trend: last && prev && last.speed && prev.speed ? last.speed - prev.speed : null,
+    trend: last && prev && last.speed && prev.speed && last.run === prev.run ? last.speed - prev.speed : null,
     bestSpeed: speeds.length ? Math.max(...speeds) : null,
     worstSpeed: speeds.length ? Math.min(...speeds) : null,
-    next: passInfo(route, segs.length),
+    next,
+    series: runIdx + (segs.length ? 1 : 0),
   };
 }
 
@@ -549,14 +657,19 @@ export function parsePlanText(text) {
     const rm = line.match(/^(\d+)\s*[x×X]\s*\(?\s*/);
     if (rm) { reps = +rm[1]; line = line.slice(rm[0].length).replace(/\)\s*$/, ''); }
     const parts = line.split(/\s*\+\s*/).filter(Boolean);
-    const parsed = parts.map((p, k) => {
+    const parsed = parts.map((p0, k) => {
+      // ponto de partida da série: "@ Nome" no fim ou "(partida: Nome)"
+      let p = p0;
+      let start = '';
+      const sm = p.match(/@\s*([^@]+)$/) || p.match(/\(?\s*partida\s*:\s*([^)]+)\)?/i);
+      if (sm) { start = sm[1].trim(); p = (p.slice(0, sm.index) + ' ' + p.slice(sm.index + sm[0].length)).trim(); }
       const manual = /\[manual\]|\blivre\b/i.test(p) && !findDuration(p);
       const d = findDuration(p);
       let name = cleanName(d ? d.rest : p);
       const fallback = k > 0 ? 'recovery' : parts.length > 1 ? 'effort' : 'custom';
       const type = inferType(p, fallback);
       if (!name) name = BLOCK_TYPES[type].label;
-      return { name: capital(name), type, sec: d ? d.sec : manual ? 0 : null };
+      return { name: capital(name), type, sec: d ? d.sec : manual ? 0 : null, start };
     });
     if (parsed.some((p) => p.sec == null)) {
       warnings.push(`Linha ignorada (sem duração): "${raw.trim()}"`);
@@ -567,12 +680,12 @@ export function parsePlanText(text) {
       const r = parsed[1];
       plan.blocks.push(newBlock({
         name: w.name, type: w.type, duration: w.sec, reps,
-        rest: r ? r.sec : 0, restName: r ? r.name : 'Recuperação',
+        rest: r ? r.sec : 0, restName: r ? r.name : 'Recuperação', start: w.start,
       }));
     } else {
       // grupo com 3+ partes: expande em blocos individuais repetidos
       for (let r = 0; r < reps; r++)
-        parsed.forEach((p) => plan.blocks.push(newBlock({ name: p.name, type: p.type, duration: p.sec, reps: 1, rest: 0 })));
+        parsed.forEach((p) => plan.blocks.push(newBlock({ name: p.name, type: p.type, duration: p.sec, reps: 1, rest: 0, start: p.start })));
       warnings.push(`"${raw.trim()}" tem ${parsed.length} partes: foi expandido em blocos individuais.`);
     }
   }
@@ -587,6 +700,7 @@ export function planToText(plan) {
     const tag = `[${BLOCK_TYPES[b.type]?.label.toLowerCase() || 'personalizado'}]`;
     const dur = b.duration > 0 ? fmtDur(b.duration) : '[manual]';
     let l = `${b.reps > 1 ? b.reps + 'x ' : ''}${dur} ${b.name} ${b.duration > 0 ? tag : ''}`.trim();
+    if (b.start) l += ` @ ${b.start}`;
     if (b.rest > 0) l += ` + ${fmtDur(b.rest)} ${b.restName || 'Recuperação'}`;
     lines.push(l);
   }
