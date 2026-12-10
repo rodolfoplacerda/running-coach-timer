@@ -7,7 +7,7 @@ import {
   exportAll, importAll, backupActive, getActiveBackup,
 } from './store.js';
 
-const APP_VERSION = '8'; // igual ao número da cache em sw.js
+const APP_VERSION = '9'; // igual ao número da cache em sw.js
 
 // ------------------------------------------------------------- utilitários
 const $ = (s, r = document) => r.querySelector(s);
@@ -444,6 +444,7 @@ function viewLive() {
         <button class="${view === 'grid' ? 'on' : ''}" data-act="setView" data-v="grid">Grelha</button>
         <button class="${view === 'table' ? 'on' : ''}" data-act="setView" data-v="table">Tabela</button>
       </div>
+      ${view !== 'table' ? `<div id="order-tools">${orderToolsHTML()}</div>` : ''}
     </div>
     ${s.status === 'ready' ? `<div class="info" style="margin-bottom:10px">${s.athletes.length} atletas prontos. Toque em <b>INICIAR</b> para arrancar o cronómetro de todos em simultâneo${S.settings.startCountdown !== false ? ' (contagem 3-2-1)' : ''}.</div>
       ${s.intervals.length ? `<div class="card small" style="margin-bottom:10px"><div class="row between"><b>Partida de cada série</b><button class="btn sm" data-act="editStarts">Alterar</button></div><div id="ready-starts" style="margin-top:6px">${startsSummaryHTML(s.intervals) || 'Nenhuma partida definida: a sequência de pontos continua sempre.'}</div></div>` : ''}` : ''}
@@ -509,13 +510,50 @@ function athStats(s, a) {
   return C.athleteStats(s.route, s.passes[a.id] || [], a.startT || 0, realizedOf(s), s.intervals);
 }
 
+// ------------------------------------------------------------- ordem dos atletas
+const bySpeed = () => S.settings.order === 'speed';
+
+/** Recalcula a ordem "mais rápidos primeiro" (só em momentos seguros: mudança de bloco ou botão). */
+function rerank(s = S.active) {
+  if (!s) return;
+  s.order = C.rankBySpeed(s.athletes.map((a) => ({ id: a.id, name: a.name, stats: athStats(s, a) })));
+  saveActive();
+}
+
+function orderedAthletes(s) {
+  if (!bySpeed() || !s.order) return s.athletes;
+  const pos = new Map(s.order.map((id, i) => [id, i]));
+  return [...s.athletes].sort((a, b) => (pos.get(a.id) ?? 1e9) - (pos.get(b.id) ?? 1e9));
+}
+
+function orderToolsHTML() {
+  return `<div class="row" style="gap:6px;margin-top:8px">
+    <span class="small muted">Ordem</span>
+    <div class="seg grow">
+      <button class="${bySpeed() ? '' : 'on'}" data-act="setOrder" data-v="names">Nomes</button>
+      <button class="${bySpeed() ? 'on' : ''}" data-act="setOrder" data-v="speed">Mais rápidos</button>
+    </div>
+    ${bySpeed() ? `<button class="btn sm" data-act="rerankNow" aria-label="Reordenar agora">↻ Agora</button>` : ''}
+  </div>
+  ${bySpeed() ? '<div class="xs muted" style="margin-top:4px">Pela velocidade da série · reordena sozinho em cada mudança de bloco</div>' : ''}`;
+}
+
 function athletesHTML() {
   const s = S.active;
   const view = S.settings.view || 'cards';
   if (!s.athletes.length) return '<div class="empty">Sem atletas nesta aula. Use ⋯ → Adicionar atleta.</div>';
   if (view === 'table') return liveTableHTML();
-  if (view === 'grid') return `<div class="agrid">${s.athletes.map((a) => tileHTML(a)).join('')}</div>`;
-  return s.athletes.map((a) => cardHTML(a)).join('');
+  const list = orderedAthletes(s);
+  const rank = bySpeed() && s.order ? new Map(list.map((a, i) => [a.id, i + 1])) : null;
+  if (view === 'grid') return `<div class="agrid">${list.map((a) => tileHTML(a, rank && rank.get(a.id))).join('')}</div>`;
+  return list.map((a) => cardHTML(a, rank && rank.get(a.id))).join('');
+}
+
+/** Texto "ritmo · velocidade" da série (ou "Série ant." se já começou outra sem passagens). */
+function seriesLine(st, est, short = false) {
+  const ss = st.seriesStats;
+  if (!ss || !ss.speed) return null;
+  return { label: ss.current ? 'Série' : 'Série ant.', txt: `${est}${C.fmtPace(ss.pace)}/km · ${C.fmtSpeed(ss.speed)}${short ? '' : ' km/h'}`, ss };
 }
 
 function nextLabel(st) {
@@ -525,9 +563,11 @@ function nextLabel(st) {
   return `${esc(n.point.name)} · ${C.fmtDist(n.dist)}${n.lap > 1 ? ` · V${n.lap}` : ''}${n.from ? ` · partida ${esc(n.from)}` : ''}`;
 }
 
-function cardHTML(a) {
+function cardHTML(a, rank = null) {
   const s = S.active;
   const st = athStats(s, a);
+  const ss = st.seriesStats;
+  const sLab = ss && !ss.current ? 'série ant.' : 'série';
   const est = s.route.precise ? '' : '≈';
   const canReg = s.status === 'running';
   const last = st.last;
@@ -536,7 +576,7 @@ function cardHTML(a) {
     : `<span class="trend-down">▼${C.fmtSpeed(Math.abs(st.trend))}</span>`;
   return `<div class="ath" id="ath-${a.id}">
     <div class="ath-top">
-      <div class="ath-name" data-act="editPasses" data-id="${a.id}">${esc(a.name)}</div>
+      <div class="ath-name" data-act="editPasses" data-id="${a.id}">${rank ? `<span class="rank">${rank}º</span> ` : ''}${esc(a.name)}</div>
       <div class="ath-dist num">${st.count ? est + C.fmtDist(st.dist) : '0 m'}</div>
     </div>
     <div class="since tnum" style="margin-top:2px">${last
@@ -544,8 +584,8 @@ function cardHTML(a) {
       : (a.startT ? `Entrou aos ${C.fmtClock(a.startT)}` : 'Sem passagens')}</div>
     <div class="ath-stats">
       <div class="stat"><div class="k">${last ? `Último · V${last.lap}` : 'Último ponto'}</div><div class="v">${last ? `${esc(last.pointName)} <small class="tnum">${C.fmtClock(last.t)}</small>` : '—'}</div></div>
-      <div class="stat"><div class="k">Ritmo médio</div><div class="v tnum">${st.avgPace ? est + C.fmtPace(st.avgPace) : '—'}<small>/km</small></div></div>
-      <div class="stat"><div class="k">Vel. média</div><div class="v tnum">${st.avgSpeed ? est + C.fmtSpeed(st.avgSpeed) : '—'}<small> km/h</small></div></div>
+      <div class="stat"><div class="k">Ritmo ${sLab}</div><div class="v tnum">${ss && ss.pace ? est + C.fmtPace(ss.pace) : '—'}<small>/km</small></div></div>
+      <div class="stat"><div class="k">Vel. ${sLab}</div><div class="v tnum">${ss && ss.speed ? est + C.fmtSpeed(ss.speed) : '—'}<small> km/h</small></div></div>
     </div>
     <div class="ath-actions">
       <button class="reg" data-reg="${a.id}" ${canReg ? '' : 'disabled'}>REGISTAR PASSAGEM<small>→ ${nextLabel(st)}</small></button>
@@ -554,18 +594,21 @@ function cardHTML(a) {
   </div>`;
 }
 
-function tileHTML(a) {
+function tileHTML(a, rank = null) {
   const s = S.active;
   const st = athStats(s, a);
   const est = s.route.precise ? '' : '≈';
   const canReg = s.status === 'running';
   const last = st.last;
+  const sl = seriesLine(st, est, true);
+  const seg = last && last.speed && !last.untimed ? `${est}${C.fmtPace(last.pace)}/km · ${C.fmtSpeed(last.speed)}` : null;
   return `<div class="tile ${canReg ? '' : 'disabled'}" id="ath-${a.id}">
     <button class="tap" data-reg="${a.id}" ${canReg ? '' : 'disabled'}>
-      <div class="tname">${esc(a.name)}</div>
+      <div class="tname">${rank ? `<span class="rank">${rank}º</span> ` : ''}${esc(a.name)}</div>
       <div class="tdist num">${st.count ? est + C.fmtDist(st.dist) : '0 m'}</div>
       <div class="tmeta tnum">${last ? `${esc(last.pointName)} V${last.lap} · ${C.fmtClock(last.t)}` : 'Sem passagens'}</div>
-      <div class="tmeta tnum">${st.avgPace ? `${est}${C.fmtPace(st.avgPace)}/km · ${C.fmtSpeed(st.avgSpeed)} km/h` : '&nbsp;'}</div>
+      <div class="tmeta tnum tser">${sl ? `<b>${sl.label}</b> ${sl.txt}` : '<b>Série</b> —'}</div>
+      <div class="tmeta tnum">${seg ? `<b>Seg.</b> ${seg}` : '<b>Seg.</b> —'}</div>
       <div class="tnext">→ ${st.next.point ? esc(st.next.point.name) : ''}</div>
     </button>
     <button class="tundo" data-act="undoPass" data-id="${a.id}" aria-label="Voltar atrás" ${st.count ? '' : 'disabled'}>${ICON.undo}</button>
@@ -671,6 +714,7 @@ function tick(force = false) {
       }
       if (onLive) {
         refreshLiveChrome();
+        if (bySpeed()) rerank(); // reordenar só na mudança de bloco
         refreshAthletesAll(); // a partida de uma série muda o próximo ponto
         const b = $('#ivbox .ivbox');
         if (b) b.classList.add('ivflash');
@@ -874,6 +918,7 @@ async function skipInterval() {
     if (iv) Snd.speak(iv.name);
   }
   refreshLiveChrome();
+  if (bySpeed()) rerank();
   refreshAthletesAll();
 }
 
@@ -1765,6 +1810,14 @@ const A = {
   undoPass: (el) => undoPass(el.dataset.id),
   editPasses: (el) => openPassEditor('active', el.dataset.id),
   setView: (el) => { S.settings.view = el.dataset.v; saveConfig(); render(); },
+  setOrder: (el) => {
+    S.settings.order = el.dataset.v;
+    saveConfig();
+    if (bySpeed()) rerank();
+    const t = $('#order-tools'); if (t) t.innerHTML = orderToolsHTML();
+    refreshAthletesAll();
+  },
+  rerankNow: () => { rerank(); refreshAthletesAll(); toast('Ordenado pelos mais rápidos.', { ms: 1500 }); },
 
   // atletas
   addAthlete: () => {

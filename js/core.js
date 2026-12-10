@@ -581,9 +581,29 @@ export function athleteStats(route, passes, startT = 0, realized = null, interva
     const info = passInfo(route, runN, run.pos);
     next = { ...info, dist: cumD + (run.pending ? 0 : info.dist - prevRunD), from: run.pending ? run.name : null, pending: run.pending };
   }
+  // série = último troço com passagens medidas (desde a última partida definida)
+  let sr = null;
+  for (let i = segs.length - 1; i >= 0; i--) if (!segs[i].untimed) { sr = segs[i].run; break; }
+  let seriesStats = null;
+  if (sr != null) {
+    const ss = segs.filter((s) => s.run === sr && !s.untimed);
+    const sd = ss.reduce((a, s) => a + s.d, 0);
+    const sdt = ss.reduce((a, s) => a + Math.max(0, s.dt), 0);
+    seriesStats = {
+      run: sr,
+      passes: ss.length,
+      d: sd,
+      dt: sdt,
+      pace: sd > 0 && sdt > 0 ? sdt / sd : null,
+      speed: sd > 0 && sdt > 0 ? (sd / sdt) * 3600 : null,
+      // false quando já começou (ou está para começar) outra série sem passagens
+      current: sr === runIdx && !next.from && !run.pending,
+    };
+  }
   return {
     count: segs.length,
     segs,
+    seriesStats,
     dist: cumD,
     lastT: last ? last.t : null,
     runTime: cumT,
@@ -598,6 +618,17 @@ export function athleteStats(route, passes, startT = 0, realized = null, interva
     next,
     series: runIdx + (segs.length ? 1 : 0),
   };
+}
+
+/**
+ * Ordena atletas do mais rápido para o mais lento: velocidade média da última série;
+ * sem série, velocidade média total; sem dados, no fim (por nome). rows: [{id, name, stats}]
+ */
+export function rankBySpeed(rows) {
+  const key = (r) => (r.stats.seriesStats && r.stats.seriesStats.speed) || r.stats.avgSpeed || 0;
+  return [...rows]
+    .sort((a, b) => key(b) - key(a) || String(a.name).localeCompare(String(b.name), 'pt'))
+    .map((r) => r.id);
 }
 
 /**

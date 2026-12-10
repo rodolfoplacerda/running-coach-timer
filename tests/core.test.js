@@ -386,6 +386,20 @@ t('migratePlan: partida que ficou no nome (versão antiga)', () => {
   eq([ivs[0].name, ivs[0].start.pos], ['Prog', 117]);
 });
 
+t('seriesStats: ritmo e velocidade só da série atual', () => {
+  const ps = [30000, 70000, 195000, 220000, 260000, 360000, 400000].map((t) => ({ t }));
+  const st = C.athleteStats(RE, ps, 0, REAL);
+  const ss = st.seriesStats;
+  eq([ss.passes, ss.d, ss.dt, ss.current], [2, 151 + 71, 30000 + 40000, true]);
+  near(ss.speed, (222 / 70000) * 3600);
+  const st2 = C.athleteStats(RE, ps.slice(0, 5), 0, REAL); // já começou a série M1 sem passagens
+  eq([st2.seriesStats.d, st2.seriesStats.current], [71 + 117 + 151, false]);
+});
+t('rankBySpeed: série, depois total, depois sem dados', () => {
+  const mk = (id, s, a) => ({ id, name: id, stats: { seriesStats: s == null ? null : { speed: s }, avgSpeed: a } });
+  eq(C.rankBySpeed([mk('Angela', 11, 12), mk('Ines', 15, 13), mk('Zé', null, null), mk('Sandra', 12, 14), mk('Ana', null, 13)]), ['Ines', 'Ana', 'Sandra', 'Angela', 'Zé']);
+});
+
 // ---------------------------------------------------------- relatório
 const box = document.getElementById('out');
 const fails = results.filter((r) => !r.ok);
