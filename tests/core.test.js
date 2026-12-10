@@ -376,6 +376,16 @@ t('resolveStart pelo código da marca', () => {
   eq(C.resolveStart(R, 'M3').pos, 265);
 });
 
+t('migratePlan: partida que ficou no nome (versão antiga)', () => {
+  const plan = { blocks: [{ name: 'Rápido @ M3 Trás Effect', type: 'effort', duration: 60, reps: 1, rest: 90, restName: 'Trote' }, { name: 'Briefing', type: 'custom', duration: 0, reps: 1, rest: 0 }] };
+  eq(C.migratePlan(plan), true);
+  eq(plan.blocks.map((b) => [b.name, b.start]), [['Rápido', 'M3 Trás Effect'], ['Briefing', '']]);
+  eq(C.migratePlan(plan), false, '2.ª vez');
+  const ivs = [{ name: 'Prog @ M1', type: 'progressive', dur: 1000 }, { name: 'Trote', type: 'recovery', dur: 1000, isRest: true }];
+  eq(C.migrateIntervals(ivs, RE), true);
+  eq([ivs[0].name, ivs[0].start.pos], ['Prog', 117]);
+});
+
 // ---------------------------------------------------------- relatório
 const box = document.getElementById('out');
 const fails = results.filter((r) => !r.ok);

@@ -7,7 +7,7 @@ import {
   exportAll, importAll, backupActive, getActiveBackup,
 } from './store.js';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '8'; // igual ao número da cache em sw.js
 
 // ------------------------------------------------------------- utilitários
 const $ = (s, r = document) => r.querySelector(s);
@@ -374,6 +374,7 @@ function viewSetup() {
   ${!route ? '<p class="small warn-t" style="text-align:center">Falta escolher o percurso (crie-o em Percursos).</p>'
     : !sel.size ? '<p class="small warn-t" style="text-align:center">Falta selecionar os atletas desta aula: toque nos nomes acima (ou em <b>Todos</b>) até ficarem com ✔ verde.</p>'
     : '<p class="small muted" style="text-align:center">Depois de preparar, todos começam em simultâneo ao tocar em INICIAR.</p>'}
+  <p class="xs dim" style="text-align:center">Versão ${APP_VERSION}</p>
   `;
 }
 
@@ -381,7 +382,7 @@ function setupStartsHTML(plan, route) {
   const ivs = C.expandPlan(plan);
   const missing = C.applyStarts(ivs, C.normalizeRoute(route));
   const sum = startsSummaryHTML(ivs);
-  if (!sum && !missing.length) return '';
+  if (!sum && !missing.length) return `<div class="card small" style="margin-top:8px"><b>Partida de cada série</b><div class="muted" style="margin-top:4px">Nenhuma série tem partida definida: a sequência de pontos continua sempre de onde cada atleta ficou. Para definir, edite o treino (campo "Partida da série") ou toque em Alterar depois de preparar a aula.</div></div>`;
   return `<div class="card small" style="margin-top:8px"><b>Partida de cada série</b><div style="margin-top:6px">${sum}</div>
     ${missing.length ? `<div class="errors" style="margin-top:8px">Não existe${missing.length > 1 ? 'm' : ''} no percurso "${esc(route.name)}": ${missing.map((m) => `<b>${esc(m)}</b>`).join(', ')}. Essas séries continuam onde estão — pode escolher a partida depois de preparar a aula.</div>` : ''}
     <div class="xs muted" style="margin-top:6px">Pode alterar depois de preparar (e durante a aula, no menu ⋯).</div></div>`;
@@ -2205,6 +2206,17 @@ window.addEventListener('storage', (e) => {
 (async function init() {
   await load();
   if (S.settings.startCountdown === undefined) S.settings.startCountdown = true;
+  // treinos/aulas criados em versões antigas: a partida "@ M3" ficou no nome do bloco
+  let fixedPlans = 0;
+  for (const p of S.plans) if (C.migratePlan(p)) fixedPlans++;
+  if (fixedPlans) saveConfig();
+  let fixedActive = false;
+  if (S.active && S.active.intervals) {
+    if (S.active.plan) C.migratePlan(S.active.plan);
+    fixedActive = C.migrateIntervals(S.active.intervals, S.active.route);
+    if (fixedActive) saveActive();
+  }
+  if (fixedPlans || fixedActive) setTimeout(() => toast(`Partidas das séries corrigidas (${fixedPlans} treino${fixedPlans === 1 ? '' : 's'}${fixedActive ? ' e a aula atual' : ''}).`, { ms: 6000 }), 900);
   if (S.active) {
     ui.tab = 'aula';
     if (S.active.status === 'running' || S.active.status === 'paused') {

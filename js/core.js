@@ -289,6 +289,42 @@ export function expandPlan(plan) {
   return out;
 }
 
+/** Separa "Nome @ Partida" (forma guardada por versões antigas) em nome + partida. */
+function splitStart(name) {
+  const m = String(name || '').match(/^(.*?)\s*@\s*(.+)$/);
+  return m ? { name: m[1].trim(), start: m[2].trim() } : null;
+}
+
+/**
+ * Corrige treinos importados numa versão antiga, em que a partida ("@ M3") ficou no nome
+ * do bloco. Devolve true se alterou alguma coisa.
+ */
+export function migratePlan(plan) {
+  let changed = false;
+  for (const b of (plan && plan.blocks) || []) {
+    if (b.start) continue;
+    const sp = splitStart(b.name);
+    if (sp) { b.name = sp.name || BLOCK_TYPES[b.type]?.label || 'Bloco'; b.start = sp.start; changed = true; }
+    else if (b.start == null) { b.start = ''; }
+  }
+  return changed;
+}
+
+/** O mesmo para os intervalos de uma aula já preparada numa versão antiga. */
+export function migrateIntervals(intervals, route) {
+  let changed = false;
+  for (const iv of intervals || []) {
+    if (iv.isRest || iv.start || iv.startName) continue;
+    const sp = splitStart(iv.name);
+    if (!sp) continue;
+    iv.name = sp.name || iv.name;
+    iv.startName = sp.start;
+    iv.start = resolveStart(route, sp.start);
+    changed = true;
+  }
+  return changed;
+}
+
 /**
  * Associa a cada intervalo o ponto de partida definido no treino (iv.start = {pos, name, pointId}).
  * Devolve os nomes que não existem no percurso.
